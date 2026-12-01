@@ -24,8 +24,10 @@ import (
 )
 
 const (
-	tagDefsPath            = "../resources/tags.json"
-	defaultDeactivateAfter = 12 * time.Hour
+	tagDefsPath = "../resources/tags.json"
+	// Must be longer than the crawler interval plus one crawl, or the first
+	// message of a run deactivates every restaurant not yet seen in that run.
+	defaultDeactivateAfter = 48 * time.Hour
 )
 
 var env struct {
@@ -83,6 +85,7 @@ func main() {
 			IDFunc: func(p odhContentModel.ODHActivityPoi) string { return mappingID(p.Mapping) },
 		})
 		ms.FailOnError(context.Background(), err, "failed to load gastronomy POIs")
+		markLoadedAsSynced(time.Now().Truncate(time.Millisecond))
 	} else {
 		slog.Info("ODH_CORE_URL not set, starting with an empty cache")
 		poiCache = clib.NewCache[odhContentModel.ODHActivityPoi]()
@@ -264,6 +267,16 @@ func isNotFound(err error) bool {
 		return apiErr.StatusCode == 404
 	}
 	return false
+}
+
+// markLoadedAsSynced counts every restaurant loaded from the content API as seen
+// at startup. Mapping is not part of the change hash, so the stored synctime is
+// only written when something else changed and can be weeks old. Without this,
+// the first message after a restart would deactivate every unchanged restaurant.
+func markLoadedAsSynced(now time.Time) {
+	for _, entry := range poiCache.Entries() {
+		setMappingSyncTime(entry.Entity.Mapping, now)
+	}
 }
 
 // deactivateStale marks gastronomies whose last successful sync is older than

@@ -136,6 +136,47 @@ func TestStaleSyncTimeIsDeactivatedOnce(t *testing.T) {
 	require.Equal(t, 1, contentClient.(*countingAPI).writes)
 }
 
+// The test crawler runs once a day. The first message of the next run must not
+// deactivate the restaurants that simply have not arrived yet in that run.
+func TestNextDailyRunDoesNotDeactivateTheOthers(t *testing.T) {
+	poiCache = clib.NewCache[odhContentModel.ODHActivityPoi]()
+	contentClient = &countingAPI{}
+	deactivateAfter = defaultDeactivateAfter
+	now := time.Date(2026, 11, 26, 0, 0, 5, 0, time.UTC)
+
+	store(t, samplePOI("not-yet-this-run", now.Add(-24*time.Hour)))
+	store(t, samplePOI("first-of-this-run", now))
+
+	require.NoError(t, deactivateStale(context.Background(), "first-of-this-run", now))
+	other, ok := poiCache.Get("not-yet-this-run")
+	require.True(t, ok)
+	require.True(t, other.Entity.Active)
+	require.Equal(t, 0, contentClient.(*countingAPI).writes)
+}
+
+// After a restart the cache holds the synctime last written to the content API,
+// which is only refreshed when the restaurant changed. Startup must reset it.
+func TestRestartDoesNotDeactivateUnchangedRestaurants(t *testing.T) {
+	poiCache = clib.NewCache[odhContentModel.ODHActivityPoi]()
+	contentClient = &countingAPI{}
+	deactivateAfter = defaultDeactivateAfter
+	now := time.Date(2026, 11, 26, 0, 0, 5, 0, time.UTC)
+
+	store(t, samplePOI("unchanged-for-weeks", now.Add(-30*24*time.Hour)))
+	markLoadedAsSynced(now)
+
+	require.NoError(t, deactivateStale(context.Background(), "something-else", now.Add(time.Hour)))
+	kept, ok := poiCache.Get("unchanged-for-weeks")
+	require.True(t, ok)
+	require.True(t, kept.Entity.Active)
+	require.Equal(t, 0, contentClient.(*countingAPI).writes)
+
+	require.NoError(t, deactivateStale(context.Background(), "something-else", now.Add(defaultDeactivateAfter+time.Hour)))
+	gone, _ := poiCache.Get("unchanged-for-weeks")
+	require.False(t, gone.Entity.Active)
+	require.Equal(t, 1, contentClient.(*countingAPI).writes)
+}
+
 func TestEmptyPayloadDoesNotDeactivate(t *testing.T) {
 	poiCache = clib.NewCache[odhContentModel.ODHActivityPoi]()
 	contentClient = &countingAPI{}

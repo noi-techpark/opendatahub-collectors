@@ -20,7 +20,7 @@ env:
   ODH_CORE_TOKEN_CLIENT_ID: "discoverswiss-gastronomydata"
   ODH_CORE_REFERER: "https://importer.v2.opendatahub.testingmachine.eu/discoverswiss.gastronomy"
   RAW_DATA_BRIDGE_ENDPOINT: "http://raw-data-bridge.core.svc.cluster.local:2000"
-  DEACTIVATE_AFTER: "12h"
+  DEACTIVATE_AFTER: "48h"
 
   SERVICE_NAME: tr-discoverswiss-gastronomy
   TELEMETRY_TRACE_GRPC_ENDPOINT: tempo-distributor-discovery.monitoring.svc.cluster.local:4317
