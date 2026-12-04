@@ -259,11 +259,18 @@ func mapOpeningHours(specs []dto.OpeningHoursSpec) []odhContentModel.OperationSc
 	return []odhContentModel.OperationSchedule{schedule}
 }
 
+// sourceTagID turns a DiscoverSwiss type or category id into the Open Data Hub
+// tag id: source prefix and lowercase, e.g. "MountainRestaurant" becomes
+// "discoverswiss:mountainrestaurant". Only the shared "gastronomy" tag has no prefix.
+func sourceTagID(value string) string {
+	return source + ":" + strings.ToLower(value)
+}
+
 func mapTagIDs(raw dto.Gastronomy, tags clib.TagDefs) []string {
 	ids := []string{gastronomyTag}
 	if raw.AdditionalType != "" {
-		if tags.FindById(raw.AdditionalType) != nil {
-			ids = append(ids, raw.AdditionalType)
+		if id := sourceTagID(raw.AdditionalType); tags.FindById(id) != nil {
+			ids = append(ids, id)
 		} else {
 			slog.Info("skipping unknown gastronomy type", "id", raw.AdditionalType, "identifier", raw.Identifier)
 		}
@@ -272,11 +279,12 @@ func mapTagIDs(raw dto.Gastronomy, tags clib.TagDefs) []string {
 		if cat.Identifier == "" || cat.Identifier == skippedRootTag {
 			continue
 		}
-		if tags.FindById(cat.Identifier) == nil {
+		id := sourceTagID(cat.Identifier)
+		if tags.FindById(id) == nil {
 			slog.Info("skipping unknown gastronomy category", "id", cat.Identifier, "identifier", raw.Identifier)
 			continue
 		}
-		ids = append(ids, cat.Identifier)
+		ids = append(ids, id)
 	}
 	return uniqueSorted(ids)
 }

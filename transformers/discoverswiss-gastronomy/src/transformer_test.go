@@ -35,7 +35,7 @@ func TestPunctumMergesFourLanguagesIntoOnePOI(t *testing.T) {
 	require.Equal(t, "urn:poi:discoverswiss:foo_4kq_dcbfgbeb", *poi.ID)
 	require.Equal(t, "discoverswiss", *poi.Source)
 	require.Equal(t, "Punctum – Restaurant & Apéro Bar", *poi.Shortname)
-	require.Equal(t, []string{"Restaurant", "gastronomy"}, poi.TagIds)
+	require.Equal(t, []string{"discoverswiss:restaurant", "gastronomy"}, poi.TagIds)
 	require.ElementsMatch(t, []string{"de", "en", "fr", "it"}, poi.HasLanguage)
 	require.Len(t, poi.Detail, 4)
 	require.Contains(t, *poi.Detail["de"].BaseText, "Churer Altstadt")
@@ -100,8 +100,7 @@ func TestUnknownCategoryAndUnavailableLanguageAreSkipped(t *testing.T) {
 	raw.Category = []dto.Category{{Identifier: "sui_root"}, {Identifier: "not_a_real_tag", Name: "Nope"}}
 	poi, err := mapGastronomy(raw, tags)
 	require.NoError(t, err)
-	require.NotContains(t, poi.TagIds, "sui_root")
-	require.NotContains(t, poi.TagIds, "not_a_real_tag")
+	require.Equal(t, []string{"discoverswiss:restaurant", "gastronomy"}, poi.TagIds)
 
 	poiCache = clib.NewCache[odhContentModel.ODHActivityPoi]()
 	contentClient = nil
