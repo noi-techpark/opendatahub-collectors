@@ -44,7 +44,7 @@ var env struct {
 var (
 	contentClient   clib.ContentAPI
 	poiCache        *clib.Cache[odhContentModel.ODHActivityPoi]
-	tagCatalog      clib.TagDefs
+	tagCatalog      tagDefs
 	deactivateAfter = defaultDeactivateAfter
 )
 
@@ -53,7 +53,7 @@ func main() {
 	defer tel.FlushOnPanic()
 
 	var err error
-	tagCatalog, err = clib.ReadTagDefs(tagDefsPath)
+	tagCatalog, err = readTagDefs(tagDefsPath)
 	ms.FailOnError(context.Background(), err, "failed to read gastronomy tags")
 
 	if env.DEACTIVATE_AFTER != "" {
@@ -72,7 +72,7 @@ func main() {
 		ms.FailOnError(context.Background(), err, "failed to create content client")
 		contentClient = client
 
-		if err := clib.SyncTags(context.Background(), contentClient, tagCatalog, clib.SyncTagsConfig{Source: source}); err != nil {
+		if err := syncTags(context.Background(), tagCatalog); err != nil {
 			ms.FailOnError(context.Background(), err, "failed to sync gastronomy tags")
 		}
 

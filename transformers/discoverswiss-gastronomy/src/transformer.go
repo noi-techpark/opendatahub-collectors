@@ -12,7 +12,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/noi-techpark/opendatahub-go-sdk/clib"
 	"opendatahub.com/tr-discoverswiss-gastronomy/dto"
 	odhContentModel "opendatahub.com/tr-discoverswiss-gastronomy/odh-content-model"
 )
@@ -26,7 +25,7 @@ const (
 	skippedRootTag = "sui_root"
 )
 
-func mapGastronomy(raw dto.Gastronomy, tags clib.TagDefs) (odhContentModel.ODHActivityPoi, error) {
+func mapGastronomy(raw dto.Gastronomy, tags tagDefs) (odhContentModel.ODHActivityPoi, error) {
 	if raw.Identifier == "" {
 		return odhContentModel.ODHActivityPoi{}, fmt.Errorf("food establishment has no identifier")
 	}
@@ -266,11 +265,14 @@ func sourceTagID(value string) string {
 	return source + ":" + strings.ToLower(value)
 }
 
-func mapTagIDs(raw dto.Gastronomy, tags clib.TagDefs) []string {
-	ids := []string{gastronomyTag}
+// mapTagIDs returns the shared tags (gastronomy, eating drinking), the
+// discoverswiss type and categories, and the ODH categories the type maps to.
+func mapTagIDs(raw dto.Gastronomy, tags tagDefs) []string {
+	ids := []string{gastronomyTag, eatingDrinkingTag}
 	if raw.AdditionalType != "" {
-		if id := sourceTagID(raw.AdditionalType); tags.FindById(id) != nil {
-			ids = append(ids, id)
+		if def := tags.find(sourceTagID(raw.AdditionalType)); def != nil {
+			ids = append(ids, def.ID)
+			ids = append(ids, def.OdhTags...)
 		} else {
 			slog.Info("skipping unknown gastronomy type", "id", raw.AdditionalType, "identifier", raw.Identifier)
 		}
@@ -279,12 +281,13 @@ func mapTagIDs(raw dto.Gastronomy, tags clib.TagDefs) []string {
 		if cat.Identifier == "" || cat.Identifier == skippedRootTag {
 			continue
 		}
-		id := sourceTagID(cat.Identifier)
-		if tags.FindById(id) == nil {
+		def := tags.find(sourceTagID(cat.Identifier))
+		if def == nil {
 			slog.Info("skipping unknown gastronomy category", "id", cat.Identifier, "identifier", raw.Identifier)
 			continue
 		}
-		ids = append(ids, id)
+		ids = append(ids, def.ID)
+		ids = append(ids, def.OdhTags...)
 	}
 	return uniqueSorted(ids)
 }

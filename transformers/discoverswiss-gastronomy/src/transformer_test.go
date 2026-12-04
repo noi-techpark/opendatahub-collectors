@@ -35,7 +35,7 @@ func TestPunctumMergesFourLanguagesIntoOnePOI(t *testing.T) {
 	require.Equal(t, "urn:poi:discoverswiss:foo_4kq_dcbfgbeb", *poi.ID)
 	require.Equal(t, "discoverswiss", *poi.Source)
 	require.Equal(t, "Punctum – Restaurant & Apéro Bar", *poi.Shortname)
-	require.Equal(t, []string{"discoverswiss:restaurant", "gastronomy"}, poi.TagIds)
+	require.Equal(t, []string{"discoverswiss:restaurant", "eating drinking", "gastronomy", "restaurants", "restaurants taverns"}, poi.TagIds)
 	require.ElementsMatch(t, []string{"de", "en", "fr", "it"}, poi.HasLanguage)
 	require.Len(t, poi.Detail, 4)
 	require.Contains(t, *poi.Detail["de"].BaseText, "Churer Altstadt")
@@ -100,7 +100,7 @@ func TestUnknownCategoryAndUnavailableLanguageAreSkipped(t *testing.T) {
 	raw.Category = []dto.Category{{Identifier: "sui_root"}, {Identifier: "not_a_real_tag", Name: "Nope"}}
 	poi, err := mapGastronomy(raw, tags)
 	require.NoError(t, err)
-	require.Equal(t, []string{"discoverswiss:restaurant", "gastronomy"}, poi.TagIds)
+	require.Equal(t, []string{"discoverswiss:restaurant", "eating drinking", "gastronomy", "restaurants", "restaurants taverns"}, poi.TagIds)
 
 	poiCache = clib.NewCache[odhContentModel.ODHActivityPoi]()
 	contentClient = nil
@@ -190,9 +190,9 @@ func TestEmptyPayloadDoesNotDeactivate(t *testing.T) {
 	require.Equal(t, 0, contentClient.(*countingAPI).writes)
 }
 
-func testTags(t *testing.T) clib.TagDefs {
+func testTags(t *testing.T) tagDefs {
 	t.Helper()
-	tags, err := clib.ReadTagDefs("../resources/tags.json")
+	tags, err := readTagDefs("../resources/tags.json")
 	require.NoError(t, err)
 	return tags
 }
@@ -230,7 +230,8 @@ func store(t *testing.T, poi odhContentModel.ODHActivityPoi) {
 }
 
 type countingAPI struct {
-	writes int
+	writes   int
+	payloads []interface{}
 }
 
 func (c *countingAPI) Get(context.Context, string, map[string]string, interface{}) error { return nil }
@@ -238,8 +239,55 @@ func (c *countingAPI) Post(context.Context, string, map[string]string, interface
 	c.writes++
 	return nil
 }
-func (c *countingAPI) Put(context.Context, string, string, interface{}) error {
+func (c *countingAPI) Put(_ context.Context, _ string, _ string, payload interface{}) error {
 	c.writes++
+	c.payloads = append(c.payloads, payload)
 	return nil
 }
 func (c *countingAPI) PutMultiple(context.Context, string, interface{}) error { return nil }
+
+// The shared ODH gastronomy categories, Tag?validforentity=eating drinking.
+var odhGastronomyCategories = map[string]bool{
+	"beer garden": true, "alpine farms": true, "other gastronomies": true, "apres ski": true,
+	"barscafesbistros": true, "countryside fare": true, "restaurant in the farm": true,
+	"wine countryside taverns": true, "ice cream parlor": true, "tavern": true, "taverns inns": true,
+	"guesthouse": true, "farmhouse tavern": true, "mountain huts alpine farms": true, "snackpoint": true,
+	"wine producers and wineries": true, "cafeteria": true, "pizzerias": true,
+	"production facilities farm shops": true, "pub disco": true, "restaurants": true,
+	"restaurants taverns": true, "fast food": true, "mountain huts": true, "ski huts": true,
+	"restaurant for chestnuteating": true, "wine bars": true, "wineries": true,
+}
+
+func TestEveryOdhTagIsAnOdhGastronomyCategory(t *testing.T) {
+	for _, def := range testTags(t) {
+		for _, odh := range def.OdhTags {
+			require.True(t, odhGastronomyCategories[odh], "%s maps to unknown ODH category %q", def.ID, odh)
+		}
+	}
+}
+
+func TestTypesMapToOdhCategories(t *testing.T) {
+	tags := testTags(t)
+	cases := map[string][]string{
+		"CafeOrCoffeeShop":   {"barscafesbistros", "discoverswiss:cafeorcoffeeshop", "eating drinking", "gastronomy", "restaurants taverns"},
+		"MountainRestaurant": {"discoverswiss:mountainrestaurant", "eating drinking", "gastronomy", "mountain huts alpine farms"},
+		"Dairy":              {"discoverswiss:dairy", "eating drinking", "gastronomy"},
+		"":                   {"eating drinking", "gastronomy"},
+		"SomethingNew":       {"eating drinking", "gastronomy"},
+	}
+	for additionalType, want := range cases {
+		got := mapTagIDs(dto.Gastronomy{Identifier: "x", AdditionalType: additionalType}, tags)
+		require.Equal(t, want, got, additionalType)
+	}
+}
+
+func TestSyncTagsSetsValidForEntity(t *testing.T) {
+	api := &countingAPI{}
+	contentClient = api
+	tags := testTags(t)
+	require.NoError(t, syncTags(context.Background(), tags))
+	require.Len(t, api.payloads, len(tags))
+	tag := api.payloads[0].(clib.Tag)
+	require.Equal(t, []string{"smgpoi", "gastronomy", "eating drinking"}, tag.ValidForEntity)
+	require.Equal(t, "discoverswiss", tag.Source)
+}
