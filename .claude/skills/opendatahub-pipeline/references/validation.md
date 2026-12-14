@@ -112,6 +112,8 @@ docker compose -f docker-compose.validation.yml --profile timeseries --profile c
 ## Known local quirks (hit during validation of this procedure)
 
 - Local ninja serves `/flat,node/...` **without** the `/v2` prefix used by the public API.
+- Ninja hides measurements of stations no ACL rule opens to anonymous callers (`acl-rules/stations/GUEST.sql` in opendatahub-timeseries-api, by station type and origin). A new origin on a restricted type such as `TrafficSensor` returns `data: []` although BDP stored everything — verify in `timeseries-db` (`intimev2.measurementhistory`, `measurementjsonhistory`) instead, and raise the rule as a deployment task.
+- The BDP writer's migrations need PostgreSQL 15+ (`UNIQUE NULLS NOT DISTINCT`); an older `timeseries-db` image leaves `bdp` crash-looping on migration 06.2.
 - Current RabbitMQ refuses non-exclusive transient queues — declare probe queues with `"durable":true`.
 - The Content API needs `ASPNETCORE_ApiConfig__Url` and a writable `ASPNETCORE_JsonConfig__Jsondir` or it crash-loops at startup (already set in the bundled compose).
 - The seeded content database provides the schema and metadata but zero announcements/tags — your transformer's startup tag sync and writes populate them.
