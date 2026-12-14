@@ -1,0 +1,52 @@
+# SPDX-FileCopyrightText: 2026 NOI Techpark <digital@noi.bz.it>
+#
+# SPDX-License-Identifier: CC0-1.0
+
+replicaCount: 1
+
+image:
+  repository: ghcr.io/noi-techpark/opendatahub-collectors/tr-traffic-targasystem
+  pullPolicy: IfNotPresent
+  tag: ""
+
+imagePullSecrets:
+  - name: container-registry-r
+
+env:
+  LOG_LEVEL: "DEBUG"
+  MQ_EXCHANGE: routed
+  MQ_QUEUE: targasystem.traffic-bz-transit
+  MQ_KEY: targasystem.traffic-bz-transit
+  MQ_CLIENT: tr-traffic-targasystem
+  MQ_CAMERA_QUEUE: targasystem.traffic-bz-camera
+  MQ_CAMERA_KEY: targasystem.traffic-bz-camera
+  MQ_CAMERA_CLIENT: tr-traffic-targasystem-camera
+
+  RAW_DATA_BRIDGE_ENDPOINT: http://raw-data-bridge.core.svc.cluster.local:2000
+  RAW_DB: targasystem
+  RAW_CAMERA_COLLECTION: traffic-bz-camera
+
+  TRANSIT_PERIOD: 2m
+  CAMERA_PERIOD: 15m
+
+  BDP_BASE_URL: http://bdp-core.core.svc.cluster.local
+  BDP_PROVENANCE_VERSION:
+  BDP_PROVENANCE_NAME: tr-traffic-targasystem
+  BDP_ORIGIN: Municipality Bolzano
+
+  SERVICE_NAME: tr-traffic-targasystem
+  TELEMETRY_TRACE_GRPC_ENDPOINT: tempo-distributor-discovery.monitoring.svc.cluster.local:4317
+
+envSecretRef:
+  - name: MQ_URI
+    secret: rabbitmq-svcbind
+    key: uri
+  - name: ODH_TOKEN_URL
+    secret: oauth-collector
+    key: tokenUri
+  - name: ODH_CLIENT_ID
+    secret: oauth-collector
+    key: clientId
+  - name: ODH_CLIENT_SECRET
+    secret: oauth-collector
+    key: clientSecret
