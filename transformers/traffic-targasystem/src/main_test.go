@@ -94,6 +94,8 @@ func TestEveryTransitIsCountedOnce(t *testing.T) {
 	}
 	require.Equal(t, transits, written[dataTypeTransits])
 	require.Equal(t, transits, written[dataTypeIn]+written[dataTypeOut], "every transit has a direction")
+	require.Equal(t, transits, written[dataTypeItalian]+written[dataTypeForeign]+written[dataTypeUnknown],
+		"every transit has a nationality, known or not")
 	classes := 0
 	for _, c := range vehicleClasses {
 		classes += written[classDataType(c)]

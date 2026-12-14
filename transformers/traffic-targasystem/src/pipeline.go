@@ -29,6 +29,7 @@ const (
 	dataTypeOut      = "total-transits-OUT"
 	dataTypeItalian  = "total-transits-italian"
 	dataTypeForeign  = "total-transits-foreign"
+	dataTypeUnknown  = "total-transits-unknown-nationality"
 	dataTypeEuro     = "EURO Category Pct"
 )
 
@@ -104,6 +105,7 @@ func dataTypes() []bdplib.DataType {
 		bdplib.CreateDataType(dataTypeOut, "", "Number of vehicles passing through the sensor in direction OUT", "Instantaneous"),
 		bdplib.CreateDataType(dataTypeItalian, "", "Number of vehicles with an Italian license plate passing through the sensor", "Instantaneous"),
 		bdplib.CreateDataType(dataTypeForeign, "", "Number of vehicles with a foreign license plate passing through the sensor", "Instantaneous"),
+		bdplib.CreateDataType(dataTypeUnknown, "", "Number of vehicles whose license plate nationality could not be read passing through the sensor", "Instantaneous"),
 		bdplib.CreateDataType(dataTypeEuro, "%", "Euro emission standards distribution", "Mean"),
 	}
 	for _, c := range vehicleClasses {
@@ -123,6 +125,7 @@ type counts struct {
 	In, Out int
 	Italian int
 	Foreign int
+	Unknown int
 	Class   map[int]int // by vehicleClass id
 	Euro    map[int]int // by provider euro class
 }
@@ -139,7 +142,7 @@ func (c *counts) add(t Transit) {
 	case "ITA":
 		c.Italian++
 	case "", "XX":
-		// Plate not read: neither Italian nor foreign.
+		c.Unknown++
 	default:
 		c.Foreign++
 	}
@@ -297,6 +300,7 @@ func (p *Pipeline) HandleTransits(ctx context.Context, raw *rdb.Raw[Payload[Tran
 		add(dataTypeOut, c.Out)
 		add(dataTypeItalian, c.Italian)
 		add(dataTypeForeign, c.Foreign)
+		add(dataTypeUnknown, c.Unknown)
 		for _, vc := range vehicleClasses {
 			add(classDataType(vc), c.Class[vc.ID])
 		}
