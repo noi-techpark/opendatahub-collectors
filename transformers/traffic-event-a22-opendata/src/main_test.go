@@ -42,9 +42,22 @@ func Test_CloseDetection_PreservesProviderEndTime(t *testing.T) {
 	annCache.Set(*planned.ID, planned, 1)
 	annCache.Set(*openEnded.ID, openEnded, 2)
 
-	// Empty batch: neither event is in the feed any more.
-	r := &rdb.Raw[dto.Root]{Rawdata: dto.Root{}, Timestamp: sourceTime}
-	if err := Transform(context.TODO(), r); err != nil {
+	// Neither event is in the feed any more; the sample keeps the batch non-empty.
+	var err error
+	tags, err = clib.ReadTagDefs("../resources/tags.json")
+	if err != nil {
+		t.Fatalf("failed to read tags: %v", err)
+	}
+	rd, err = LoadRoad("../resources/a22_road.json")
+	if err != nil {
+		t.Fatalf("failed to load road: %v", err)
+	}
+	var root dto.Root
+	if err := testsuite.LoadInputData(&root, "testdata/in.json"); err != nil {
+		t.Fatalf("failed to load test data: %v", err)
+	}
+	r := &rdb.Raw[dto.Root]{Rawdata: root, Timestamp: sourceTime}
+	if err = Transform(context.TODO(), r); err != nil {
 		t.Fatalf("Transform failed: %v", err)
 	}
 

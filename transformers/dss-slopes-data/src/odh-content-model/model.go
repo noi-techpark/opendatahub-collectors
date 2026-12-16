@@ -7,6 +7,7 @@ package odhmodel
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -286,4 +287,46 @@ type LocationRef struct {
 	Id   string            `json:"Id,omitempty"`
 	Name map[string]string `json:"Name,omitempty"`
 	Self string            `json:"Self,omitempty"`
+}
+
+// DropNonFiniteGps removes the GPS points whose coordinates are NaN or Inf and
+// returns their types. The API holds some as the string "NaN" (written by the
+// legacy importer); they parse into floats encoding/json refuses to write back.
+// It builds a new slice and map, so a copy sharing them (e.g. a cache entry)
+// is left untouched.
+func (p *ODHActivityPoi) DropNonFiniteGps() []string {
+	var dropped []string
+	kept := make([]GpsInfo, 0, len(p.Generic.GpsInfo))
+	for _, g := range p.Generic.GpsInfo {
+		if g.finite() {
+			kept = append(kept, g)
+		} else {
+			dropped = append(dropped, g.Gpstype)
+		}
+	}
+	points := make(map[string]*GpsInfo, len(p.GpsPoints))
+	for k, g := range p.GpsPoints {
+		if g == nil || g.finite() {
+			points[k] = g
+		} else {
+			dropped = append(dropped, k)
+		}
+	}
+	if len(dropped) == 0 {
+		return nil
+	}
+	p.Generic.GpsInfo = kept
+	if p.GpsPoints != nil {
+		p.GpsPoints = points
+	}
+	return dropped
+}
+
+func (g GpsInfo) finite() bool {
+	for _, v := range []float64{g.Latitude, g.Longitude} {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			return false
+		}
+	}
+	return g.Altitude == nil || !(math.IsNaN(*g.Altitude) || math.IsInf(*g.Altitude, 0))
 }

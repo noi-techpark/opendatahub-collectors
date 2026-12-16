@@ -3,9 +3,9 @@ module opendatahub.com/google-spreadsheet-centrotrevi
 go 1.24.4
 
 require (
-	github.com/noi-techpark/opendatahub-go-sdk/clib v0.0.2
-	github.com/noi-techpark/opendatahub-go-sdk/ingest v1.0.9
-	github.com/noi-techpark/opendatahub-go-sdk/tel v1.0.0
+	github.com/noi-techpark/opendatahub-go-sdk/clib v0.0.6
+	github.com/noi-techpark/opendatahub-go-sdk/ingest v1.2.1
+	github.com/noi-techpark/opendatahub-go-sdk/tel v1.1.1
 	github.com/noi-techpark/opendatahub-go-sdk/testsuite v1.1.1
 )
 
@@ -36,7 +36,6 @@ require (
 	github.com/hashicorp/go-cleanhttp v0.5.2 // indirect
 	github.com/hashicorp/go-multierror v1.1.1 // indirect
 	github.com/hashicorp/go-retryablehttp v0.7.8 // indirect
-	github.com/joho/godotenv v1.5.1 // indirect
 	github.com/json-iterator/go v1.1.12 // indirect
 	github.com/kelseyhightower/envconfig v1.4.0 // indirect
 	github.com/klauspost/cpuid/v2 v2.2.7 // indirect

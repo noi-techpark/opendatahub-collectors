@@ -124,7 +124,7 @@ services:
 
   # ---------------------------------------------------------- timeseries ----
   timeseries-db:
-    image: postgis/postgis:12-3.2-alpine
+    image: postgis/postgis:16-3.5-alpine
     profiles: [timeseries]
     environment:
       POSTGRES_DB: bdp

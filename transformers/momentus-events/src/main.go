@@ -7,6 +7,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"log/slog"
 	"sort"
 	"strings"
@@ -30,6 +32,8 @@ var env struct {
 	OdhCoreTokenClientSecret string `envconfig:"ODH_CORE_TOKEN_CLIENT_SECRET"`
 	OdhCoreReferer           string `envconfig:"ODH_CORE_REFERER"`
 }
+
+const SOURCE = "momentus"
 
 type Transformer struct {
 	contentClient clib.ContentAPI
@@ -96,12 +100,18 @@ func main() {
 		// in the meantime are matched (and get eventlocation / PublishedOn).
 		t.resetVenues()
 
+		// Only events deactivateMissingEvents may act on: active, and not ended
+		// before the crawl window. Past events stay active forever, so loading
+		// them would grow without bound. Ids the load skipped are looked up per
+		// message (resolveEvents).
 		eventCache, err := clib.LoadExisting(ctx, t.contentClient, clib.LoadConfig[odhmodel.EventLinked]{
-			EntityType:  "Event",
-			QueryParams: map[string]string{"source": "momentus"},
-			IDFunc: func(e odhmodel.EventLinked) string {
-				return e.Id
+			EntityType: "Event",
+			QueryParams: map[string]string{
+				"source":    SOURCE,
+				"active":    "true",
+				"rawfilter": fmt.Sprintf(`or(isnull(DateEnd),ge(DateEnd,"%s"))`, crawlWindowStart(time.Now()).Format("2006-01-02")),
 			},
+			IDFunc: eventID,
 		})
 		if err != nil {
 			slog.Error("Failed to load existing events cache", "err", err)
@@ -155,6 +165,10 @@ func main() {
 				return nil
 			}
 
+			if err := resolveEvents(ctx, t, eventCache, events...); err != nil {
+				return err
+			}
+
 			var firstErr error
 			for _, event := range events {
 				if event.Id != "" {
@@ -187,6 +201,9 @@ func main() {
 		if event.Id != "" {
 			processedIDs["urn:event:momentus:"+event.Id] = true
 		}
+		if err := resolveEvents(ctx, t, eventCache, event); err != nil {
+			return err
+		}
 		err = processEvent(ctx, t, event, eventCache)
 		return err
 	}))
@@ -212,19 +229,17 @@ func deactivateMissingEvents(ctx context.Context, t *Transformer, eventCache *cl
 			eventLinked.LastChange = time.Now().Format(time.RFC3339)
 
 			err := t.contentClient.Put(ctx, "Event", eventLinked.Id, &eventLinked)
-			if err != nil {
-				slog.Debug("Put failed during deactivation, attempting Post as fallback", "err", err, "eventID", eventLinked.Id)
-				err = t.contentClient.Post(ctx, "Event", map[string]string{"generateid": "false"}, &eventLinked)
-				if err != nil {
-					slog.Error("Failed to deactivate Event in ODH Core API", "err", err, "eventID", eventLinked.Id)
-					if firstErr == nil {
-						firstErr = err
-					}
-				} else {
-					slog.Info("Successfully deactivated event (Post)", "eventID", eventLinked.Id)
+			switch {
+			case errors.Is(err, clib.ErrNoDataToUpdate):
+				// Gone from the API already: nothing left to deactivate.
+				slog.Warn("Event to deactivate no longer exists", "eventID", eventLinked.Id)
+			case err != nil:
+				slog.Error("Failed to deactivate Event in ODH Core API", "err", err, "eventID", eventLinked.Id)
+				if firstErr == nil {
+					firstErr = err
 				}
-			} else {
-				slog.Info("Successfully deactivated event (Put)", "eventID", eventLinked.Id)
+			default:
+				slog.Info("Successfully deactivated event", "eventID", eventLinked.Id)
 			}
 		}
 	}
@@ -243,8 +258,13 @@ func endedBeforeCrawlWindow(e odhmodel.EventLinked, now time.Time) bool {
 	if err != nil {
 		return false
 	}
-	windowStart, _ := time.Parse("2006-01-02", now.UTC().AddDate(0, 0, -1).Format("2006-01-02"))
-	return end.Before(windowStart)
+	return end.Before(crawlWindowStart(now))
+}
+
+// crawlWindowStart is the first day the crawler fetches (momentus-events.silky.yaml: start = now -1d).
+func crawlWindowStart(now time.Time) time.Time {
+	y, m, d := now.UTC().AddDate(0, 0, -1).Date()
+	return time.Date(y, m, d, 0, 0, 0, 0, time.UTC)
 }
 
 func processEvent(ctx context.Context, t *Transformer, event MomentusEvent, eventCache *clib.Cache[odhmodel.EventLinked]) error {
@@ -306,23 +326,56 @@ func processEvent(ctx context.Context, t *Transformer, event MomentusEvent, even
 		return nil
 	}
 
-	err := t.contentClient.Put(ctx, "Event", eventLinked.Id, eventLinked)
-	if err != nil {
-		slog.Debug("Put failed, attempting Post as fallback", "err", err, "eventID", event.Id)
-		err = t.contentClient.Post(ctx, "Event", map[string]string{"generateid": "false"}, eventLinked)
-		if err != nil {
-			slog.Error("Failed to push Event to ODH Core API (both Put and Post failed)", "err", err, "eventID", event.Id)
-			return err
-		} else {
-			slog.Info("Successfully processed event and pushed to Core (Post)", "eventID", event.Id)
-			eventCache.Set(eventLinked.Id, *eventLinked, hash)
+	if err := writeEvent(ctx, t, eventLinked, baseEvent != nil); err != nil {
+		slog.Error("Failed to push Event to ODH Core API", "err", err, "eventID", event.Id)
+		return err
+	}
+	slog.Info("Successfully processed event and pushed to Core", "eventID", event.Id, "created", baseEvent == nil)
+	eventCache.Set(eventLinked.Id, *eventLinked, hash)
+	return nil
+}
+
+func eventID(e odhmodel.EventLinked) string { return e.Id }
+
+// resolveEvents adds to the cache the events of this message that the
+// active-only load skipped, so a known event is updated rather than created.
+func resolveEvents(ctx context.Context, t *Transformer, cache *clib.Cache[odhmodel.EventLinked], events ...MomentusEvent) error {
+	ids := make([]string, 0, len(events))
+	for _, e := range events {
+		if e.Id != "" {
+			ids = append(ids, "urn:event:momentus:"+e.Id)
 		}
-	} else {
-		slog.Info("Successfully processed event and pushed to Core (Put)", "eventID", event.Id)
-		eventCache.Set(eventLinked.Id, *eventLinked, hash)
+	}
+	err := cache.ResolveMissing(ctx, t.contentClient, clib.ResolveConfig[odhmodel.EventLinked]{
+		EntityType:  "Event",
+		QueryParams: map[string]string{"source": SOURCE},
+		IDFunc:      eventID,
+	}, ids)
+	if err != nil {
+		slog.Error("Failed to look up events missing from the cache", "err", err)
+	}
+	return err
+}
+
+// writeEvent creates or updates ev depending on whether the API is known to
+// hold it. The fallbacks cover a record created or removed since the cache was
+// read, or one the lookup could not see because of the client's read roles.
+func writeEvent(ctx context.Context, t *Transformer, ev *odhmodel.EventLinked, known bool) error {
+	if known {
+		err := t.contentClient.Put(ctx, "Event", ev.Id, ev)
+		if !errors.Is(err, clib.ErrNoDataToUpdate) {
+			return err
+		}
+		slog.Warn("Event to update not found, creating it", "eventID", ev.Id)
+		return t.contentClient.Post(ctx, "Event", map[string]string{"generateid": "false"}, ev)
 	}
 
-	return nil
+	err := t.contentClient.Post(ctx, "Event", map[string]string{"generateid": "false"}, ev)
+	if !errors.Is(err, clib.ErrAlreadyExists) {
+		return err
+	}
+	slog.Warn("Event exists but the lookup did not return it, updating it; check the client's read roles", "eventID", ev.Id)
+	return t.contentClient.Put(ctx, "Event", ev.Id, ev)
 }
 
 // ----------------------------------------------------------------------------

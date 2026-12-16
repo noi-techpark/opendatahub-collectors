@@ -23,6 +23,7 @@ import (
 const (
 	SOURCE      = "a22"
 	ID_TEMPLATE = "urn:announcements:a22"
+	RAWFILTER   = "isnotnull(Mapping.ProviderA22Open.Id)"
 )
 
 var env struct {
@@ -64,19 +65,14 @@ func main() {
 
 	annCache, err = clib.LoadExisting(context.Background(), contentClient, clib.LoadConfig[odhContentModel.Announcement]{
 		EntityType:  "Announcement",
-		QueryParams: map[string]string{"active": "true", "source": SOURCE, "rawfilter": "isnotnull(Mapping.ProviderA22Open.Id)"},
-		IDFunc:      func(a odhContentModel.Announcement) string { return *a.ID },
+		QueryParams: map[string]string{"source": SOURCE, "rawfilter": loadFilter(time.Now())},
+		IDFunc:      announcementID,
 	})
 	ms.FailOnError(context.Background(), err, "failed to load announcements")
 
-	// Post-filter: remove entries where EndTime <= SyncTime
 	for id, entry := range annCache.Entries() {
-		if entry.Entity.EndTime != nil {
-			syncTime := entry.Entity.Mapping.ProviderA22Open.SyncTime.Truncate(time.Millisecond)
-			endTime := entry.Entity.EndTime.Truncate(time.Millisecond)
-			if endTime.Before(syncTime) || endTime.Equal(syncTime) {
-				annCache.Delete(id)
-			}
+		if !isOpen(entry.Entity) {
+			annCache.Delete(id)
 		}
 	}
 
@@ -100,14 +96,43 @@ func Transform(ctx context.Context, r *rdb.Raw[dto.Root]) error {
 	logger.Get(ctx).Info("Processing A22 opendata events",
 		"roadworks", len(r.Rawdata.RoadWorks), "traffic", len(r.Rawdata.Traffic))
 
+	if len(r.Rawdata.RoadWorks)+len(r.Rawdata.Traffic) == 0 {
+		// An empty feed is far more likely a collector or provider problem than
+		// "no events at all"; the closing pass below would end every announcement.
+		logger.Get(ctx).Warn("Received a batch without events, skipping processing and closing")
+		return nil
+	}
+
 	sourceTime := r.Timestamp.Truncate(time.Millisecond)
 
+	var ids []string
+	for _, events := range [][]dto.A22OpendataEvent{r.Rawdata.RoadWorks, r.Rawdata.Traffic} {
+		for _, event := range events {
+			ids = append(ids, generateOpendataID(event))
+		}
+	}
+	// The cache holds only active announcements; an id it lacks may still be a
+	// known, ended one whose start time must be kept.
+	if err := annCache.ResolveMissing(ctx, contentClient, clib.ResolveConfig[odhContentModel.Announcement]{
+		EntityType:  "Announcement",
+		QueryParams: map[string]string{"source": SOURCE, "rawfilter": RAWFILTER},
+		IDFunc:      announcementID,
+	}, ids); err != nil {
+		return err
+	}
+
 	seen := map[string]struct{}{}
-	var list []odhContentModel.Announcement
+	var writes []clib.Write[odhContentModel.Announcement]
 
 	processEvents := func(events []dto.A22OpendataEvent, mapper mapperFunc) {
 		for _, event := range events {
 			id := generateOpendataID(event)
+			if _, dup := seen[id]; dup {
+				logger.Get(ctx).Warn("Duplicate event in batch, skipping", "id", event.IDNotizia)
+				continue
+			}
+			// Marked before mapping: an event that fails to map is not an ended one.
+			seen[id] = struct{}{}
 			existing, exists := annCache.Get(id)
 
 			ann, err := mapper(rd, event)
@@ -126,43 +151,55 @@ func Transform(ctx context.Context, r *rdb.Raw[dto.Root]) error {
 				logger.Get(ctx).Error("Failed to hash announcement", "error", err)
 				continue
 			}
-
 			if changed {
-				annCache.Set(id, ann, hash)
-				list = append(list, ann)
+				writes = append(writes, clib.Write[odhContentModel.Announcement]{ID: id, Entity: ann, Hash: hash})
 			}
-
-			seen[id] = struct{}{}
 		}
 	}
 
 	processEvents(r.Rawdata.RoadWorks, MapLavoriToAnnouncement)
 	processEvents(r.Rawdata.Traffic, MapTrafficoToAnnouncement)
 
-	// Detect ended events: cached announcements not in current batch
+	// Detect ended events: open cached announcements not in the current batch
 	for id, entry := range annCache.Entries() {
 		if _, ok := seen[id]; ok {
 			continue
 		}
-
+		if !isOpen(entry.Entity) {
+			annCache.Delete(id)
+			continue
+		}
 		ann := entry.Entity
 		if ann.EndTime == nil {
 			ann.EndTime = &sourceTime
 		}
 		ann.Mapping.ProviderA22Open.SyncTime = sourceTime
-		list = append(list, ann)
-		annCache.Delete(id)
+		writes = append(writes, clib.Write[odhContentModel.Announcement]{ID: id, Entity: ann, Remove: true})
 	}
 
-	logger.Get(ctx).Info("Updating changed announcements", "count", len(list))
+	logger.Get(ctx).Info("Updating changed announcements", "count", len(writes))
 
-	if len(list) == 0 {
-		return nil
-	}
-
-	err := contentClient.PutMultiple(ctx, "Announcement", list)
-	if err != nil {
+	if err := clib.PutMultipleCommit(ctx, contentClient, "Announcement", annCache, writes, clib.DefaultWriteChunk); err != nil {
 		return fmt.Errorf("failed to update announcements: %w", err)
 	}
 	return nil
+}
+
+func announcementID(a odhContentModel.Announcement) string { return *a.ID }
+
+// isOpen reports whether the announcement has not ended as of its last sync.
+func isOpen(a odhContentModel.Announcement) bool {
+	if a.EndTime == nil {
+		return true
+	}
+	syncTime := a.Mapping.ProviderA22Open.SyncTime.Truncate(time.Millisecond)
+	return a.EndTime.Truncate(time.Millisecond).After(syncTime)
+}
+
+// loadFilter narrows the startup load to announcements that can still be open.
+// The Announcement endpoint has no active filter, so without a window the load
+// walks every announcement the source ever wrote; isOpen still decides exactly.
+func loadFilter(now time.Time) string {
+	return fmt.Sprintf(`and(%s,or(isnull(EndTime),gt(EndTime,"%s")))`,
+		RAWFILTER, now.AddDate(0, 0, -30).UTC().Format("2006-01-02T15:04:05"))
 }

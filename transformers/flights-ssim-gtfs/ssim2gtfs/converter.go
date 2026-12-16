@@ -194,6 +194,8 @@ func (c *SSIMToGTFSConverter) processFlight(flight ssim.Flight, airlineCode stri
 	depStopTime.SetSequence(1)
 	depStopTime.SetPickup_type(0)
 	depStopTime.SetDrop_off_type(1)
+	depStopTime.SetContinuous_pickup(1)
+	depStopTime.SetContinuous_drop_off(1)
 	depStopTime.SetTimepoint(true)
 	depStopTime.SetHeadsign(new(string))
 
@@ -206,6 +208,8 @@ func (c *SSIMToGTFSConverter) processFlight(flight ssim.Flight, airlineCode stri
 	arrStopTime.SetSequence(2)
 	arrStopTime.SetPickup_type(1)
 	arrStopTime.SetDrop_off_type(0)
+	arrStopTime.SetContinuous_pickup(1)
+	arrStopTime.SetContinuous_drop_off(1)
 	arrStopTime.SetTimepoint(true)
 	arrStopTime.SetHeadsign(new(string))
 	arrStopTime.SetShape_dist_traveled(float32(distance))
@@ -266,6 +270,9 @@ func (c *SSIMToGTFSConverter) getOrCreateRoute(routeID, airlineCode string, depa
 		Short_name: routeID,
 		Long_name:  fmt.Sprintf("%s %s - %s", routeID, departure, arrival),
 		Type:       1100, // Air service
+		// the gtfswriter library encodes 1 (no continuous stopping) as an empty field
+		Continuous_pickup:   1,
+		Continuous_drop_off: 1,
 		// Color:      "0178BC",
 		// Text_color: "FFFFFF",
 	}
