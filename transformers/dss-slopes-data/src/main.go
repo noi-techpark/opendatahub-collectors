@@ -184,6 +184,9 @@ func Transform(ctx context.Context, r *rdb.Raw[dto.RawData]) error {
 			continue
 		}
 		poi := entry.Entity
+		if dropped := poi.DropNonFiniteGps(); len(dropped) > 0 {
+			logger.Get(ctx).Warn("Dropping GPS points with non-finite coordinates", "id", id, "gpstypes", dropped)
+		}
 		poi.Active = false
 		poi.SmgActive = false
 		poi.OdhActive = false

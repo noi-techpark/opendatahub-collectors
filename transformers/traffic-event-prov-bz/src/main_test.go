@@ -121,8 +121,10 @@ func Test_CloseDetection_PreservesProviderEndTime(t *testing.T) {
 	annCache.Set(*planned.ID, planned, 1)
 	annCache.Set(*openEnded.ID, openEnded, 2)
 
-	// Empty batch: neither announcement is in the feed any more.
-	r := &rdb.Raw[[]dto.TrafficEvent]{Rawdata: []dto.TrafficEvent{}, Timestamp: sourceTime}
+	// Neither announcement is in the feed any more; the sample keeps the batch non-empty.
+	var in []dto.TrafficEvent
+	require.NoError(t, testsuite.LoadInputData(&in, "testdata/in.json"))
+	r := &rdb.Raw[[]dto.TrafficEvent]{Rawdata: in, Timestamp: sourceTime}
 	require.NoError(t, Transform(context.TODO(), r))
 
 	calls := mock.Calls()
@@ -130,7 +132,6 @@ func Test_CloseDetection_PreservesProviderEndTime(t *testing.T) {
 
 	var written []odhContentModel.Announcement
 	require.NoError(t, json.Unmarshal(calls.PutMultiples[0].Payload, &written))
-	require.Len(t, written, 2)
 
 	byID := map[string]odhContentModel.Announcement{}
 	for _, a := range written {

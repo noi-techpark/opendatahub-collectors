@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -171,10 +172,8 @@ func processSpreadsheet(ctx context.Context, client clib.ContentAPI, spreadsheet
 
 	drinCache, err := clib.LoadExisting(ctx, client, clib.LoadConfig[odhmodel.EventLinked]{
 		EntityType:  "Event",
-		QueryParams: map[string]string{"source": "drin"},
-		IDFunc: func(p odhmodel.EventLinked) string {
-			return p.Id
-		},
+		QueryParams: map[string]string{"source": "drin", "active": "true"},
+		IDFunc:      eventIDOf,
 	})
 	if err != nil {
 		slog.Error("Failed to load existing drin events", "err", err)
@@ -183,10 +182,8 @@ func processSpreadsheet(ctx context.Context, client clib.ContentAPI, spreadsheet
 
 	treviCache, err := clib.LoadExisting(ctx, client, clib.LoadConfig[odhmodel.EventLinked]{
 		EntityType:  "Event",
-		QueryParams: map[string]string{"source": "trevilab"},
-		IDFunc: func(p odhmodel.EventLinked) string {
-			return p.Id
-		},
+		QueryParams: map[string]string{"source": "trevilab", "active": "true"},
+		IDFunc:      eventIDOf,
 	})
 	if err != nil {
 		slog.Error("Failed to load existing trevilab events", "err", err)
@@ -226,8 +223,8 @@ func processSpreadsheet(ctx context.Context, client clib.ContentAPI, spreadsheet
 	}
 
 	// 1. Parse Places
-	places := make(map[string]*placeData)    // place ID (lowercased) → data
-	venueIDs := make(map[string]string)      // place ID (lowercased) → venue URN
+	places := make(map[string]*placeData) // place ID (lowercased) → data
+	venueIDs := make(map[string]string)   // place ID (lowercased) → venue URN
 
 	if placesSheet != nil {
 		rows := sheetToSlice(*placesSheet)
@@ -322,8 +319,6 @@ func processSpreadsheet(ctx context.Context, client clib.ContentAPI, spreadsheet
 		}
 	}
 
-
-
 	// 4. Process Events
 	spreadsheetEventIDs := make(map[string]bool)
 
@@ -331,15 +326,30 @@ func processSpreadsheet(ctx context.Context, client clib.ContentAPI, spreadsheet
 		rows := sheetToSlice(*eventsSheet)
 		if len(rows) > 1 {
 			headers := getHeaderMap(rows[0])
+
+			// The cache holds active events only; a deactivated one coming back
+			// must be updated, keeping its FirstImport. One lookup for all rows.
+			var rowIDs []string
 			for _, row := range rows[1:] {
-				eventID := getValue(row, headers, "event-id", "id")
+				if id, ok := rowEventID(row, headers); ok {
+					rowIDs = append(rowIDs, strings.ToUpper(id))
+				}
+			}
+			if err := eventCache.ResolveMissing(ctx, client, clib.ResolveConfig[odhmodel.EventLinked]{
+				EntityType: "Event",
+				IDFunc:     eventIDOf,
+			}, rowIDs); err != nil {
+				return fmt.Errorf("failed to look up events missing from the cache: %w", err)
+			}
+
+			for _, row := range rows[1:] {
+				eventID, ok := rowEventID(row, headers)
+				if !ok {
+					continue
+				}
 				titleIT := getValue(row, headers, "it:title", "it:name", "title")
 				titleDE := getValue(row, headers, "de:title", "de:name")
 				titleEN := getValue(row, headers, "en:title", "en:name")
-
-				if titleIT == "" && titleDE == "" && titleEN == "" {
-					continue
-				}
 
 				beginDate := getValue(row, headers, "begin_date", "start_date")
 				beginTime := getValue(row, headers, "begin_time", "start_time")
@@ -348,22 +358,12 @@ func processSpreadsheet(ctx context.Context, client clib.ContentAPI, spreadsheet
 				placeRef := getValue(row, headers, "place")
 				roomRef := getValue(row, headers, "room")
 
-				if eventID == "" {
-					eventID = fmt.Sprintf("%s-%s-%s-%s-%s-%s",
-						strings.ReplaceAll(beginDate, "/", ""),
-						strings.ReplaceAll(beginTime, ":", ""),
-						strings.ReplaceAll(endDate, "/", ""),
-						strings.ReplaceAll(endTime, ":", ""),
-						normalizeID(roomRef),
-						normalizeID(titleIT),
-					)
-				}
-
 				originalID := eventID
 				eventID = strings.ToUpper(eventID)
 				spreadsheetEventIDs[eventID] = true
 
 				var event odhmodel.EventLinked
+				_, known := eventCache.Get(eventID)
 				if cachedEntry, ok := eventCache.Get(eventID); ok {
 					event = cachedEntry.Entity
 				} else {
@@ -545,20 +545,12 @@ func processSpreadsheet(ctx context.Context, client clib.ContentAPI, spreadsheet
 					continue
 				}
 
-				err := client.Put(ctx, "Event", event.Id, &event)
-				if err != nil {
-					slog.Debug("Put event failed, trying Post", "err", err, "id", event.Id)
-					err = client.Post(ctx, "Event", map[string]string{"generateid": "false"}, &event)
-					if err != nil {
-						slog.Error("Failed to save event", "err", err, "id", event.Id)
-					} else {
-						slog.Info("Saved event (Post)", "id", event.Id)
-						eventCache.Set(eventID, event, hash)
-					}
-				} else {
-					slog.Info("Saved event (Put)", "id", event.Id)
-					eventCache.Set(eventID, event, hash)
+				if err := writeEvent(ctx, client, &event, known); err != nil {
+					slog.Error("Failed to save event", "err", err, "id", event.Id)
+					continue
 				}
+				slog.Info("Saved event", "id", event.Id, "created", !known)
+				eventCache.Set(eventID, event, hash)
 			}
 		}
 	}
@@ -581,7 +573,7 @@ func processSpreadsheet(ctx context.Context, client clib.ContentAPI, spreadsheet
 		if _, ok := spreadsheetEventIDs[id]; ok {
 			continue
 		}
-		
+
 		entry, _ := eventCache.Get(id)
 		if !entry.Entity.Active {
 			continue
@@ -660,4 +652,49 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+func eventIDOf(e odhmodel.EventLinked) string { return e.Id }
+
+// writeEvent creates or updates ev depending on whether the API is known to
+// hold it. The fallbacks cover a record created or removed since the cache was
+// read, or one the lookup could not see because of the client's read roles.
+func writeEvent(ctx context.Context, client clib.ContentAPI, ev *odhmodel.EventLinked, known bool) error {
+	if known {
+		err := client.Put(ctx, "Event", ev.Id, ev)
+		if !errors.Is(err, clib.ErrNoDataToUpdate) {
+			return err
+		}
+		slog.Warn("Event to update not found, creating it", "id", ev.Id)
+		return client.Post(ctx, "Event", map[string]string{"generateid": "false"}, ev)
+	}
+
+	err := client.Post(ctx, "Event", map[string]string{"generateid": "false"}, ev)
+	if !errors.Is(err, clib.ErrAlreadyExists) {
+		return err
+	}
+	slog.Warn("Event exists but the lookup did not return it, updating it; check the client's read roles", "id", ev.Id)
+	return client.Put(ctx, "Event", ev.Id, ev)
+}
+
+// rowEventID returns the event id of a sheet row, derived from its dates, room
+// and title when the sheet gives none; ok is false for rows without a title.
+func rowEventID(row []string, headers map[string]int) (id string, ok bool) {
+	titleIT := getValue(row, headers, "it:title", "it:name", "title")
+	titleDE := getValue(row, headers, "de:title", "de:name")
+	titleEN := getValue(row, headers, "en:title", "en:name")
+	if titleIT == "" && titleDE == "" && titleEN == "" {
+		return "", false
+	}
+	if id := getValue(row, headers, "event-id", "id"); id != "" {
+		return id, true
+	}
+	return fmt.Sprintf("%s-%s-%s-%s-%s-%s",
+		strings.ReplaceAll(getValue(row, headers, "begin_date", "start_date"), "/", ""),
+		strings.ReplaceAll(getValue(row, headers, "begin_time", "start_time"), ":", ""),
+		strings.ReplaceAll(getValue(row, headers, "end_date"), "/", ""),
+		strings.ReplaceAll(getValue(row, headers, "end_time"), ":", ""),
+		normalizeID(getValue(row, headers, "room")),
+		normalizeID(titleIT),
+	), true
 }

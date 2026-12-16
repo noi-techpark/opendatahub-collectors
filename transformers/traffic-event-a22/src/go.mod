@@ -5,10 +5,11 @@ go 1.24.0
 toolchain go1.24.4
 
 require (
-	github.com/noi-techpark/opendatahub-go-sdk/clib v0.0.3
-	github.com/noi-techpark/opendatahub-go-sdk/ingest v1.0.9
-	github.com/noi-techpark/opendatahub-go-sdk/tel v1.0.0
+	github.com/noi-techpark/opendatahub-go-sdk/clib v0.0.6
+	github.com/noi-techpark/opendatahub-go-sdk/ingest v1.2.1
+	github.com/noi-techpark/opendatahub-go-sdk/tel v1.1.1
 	github.com/noi-techpark/opendatahub-go-sdk/testsuite v1.1.1
+	gotest.tools/v3 v3.5.2
 )
 
 require (
@@ -84,5 +85,4 @@ require (
 	google.golang.org/grpc v1.71.1 // indirect
 	google.golang.org/protobuf v1.36.5 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
-	gotest.tools/v3 v3.5.2 // indirect
 )

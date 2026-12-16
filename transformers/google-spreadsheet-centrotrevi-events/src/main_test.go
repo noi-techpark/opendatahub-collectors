@@ -139,7 +139,7 @@ type existingMock struct {
 
 func (m *existingMock) Get(ctx context.Context, apiPath string, queryParams map[string]string, responseStruct interface{}) error {
 	_ = m.ContentMock.Get(ctx, apiPath, queryParams, responseStruct)
-	return json.Unmarshal([]byte(`{"Items": [{"Id": "TEST-EVENT-1", "Active": true, "Shortname": "existing"}], "TotalPages": 1, "CurrentPage": 1}`), responseStruct)
+	return json.Unmarshal([]byte(`{"Items": [{"Id": "TEST-EVENT-1", "Active": true, "Shortname": "existing"}], "TotalResults": 1, "TotalPages": 1, "CurrentPage": 1}`), responseStruct)
 }
 
 func Test_ProcessSpreadsheet_NoEvents_NoDeactivation(t *testing.T) {

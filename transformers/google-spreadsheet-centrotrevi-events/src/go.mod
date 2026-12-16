@@ -3,9 +3,9 @@ module opendatahub.com/google-spreadsheet-centrotrevi
 go 1.24.4
 
 require (
-	github.com/noi-techpark/opendatahub-go-sdk/clib v0.0.2
-	github.com/noi-techpark/opendatahub-go-sdk/ingest v1.0.9
-	github.com/noi-techpark/opendatahub-go-sdk/tel v1.0.0
+	github.com/noi-techpark/opendatahub-go-sdk/clib v0.0.6
+	github.com/noi-techpark/opendatahub-go-sdk/ingest v1.2.1
+	github.com/noi-techpark/opendatahub-go-sdk/tel v1.1.1
 	github.com/noi-techpark/opendatahub-go-sdk/testsuite v1.1.1
 )
 

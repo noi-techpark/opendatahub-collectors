@@ -5,9 +5,9 @@ go 1.24.0
 toolchain go1.24.4
 
 require (
-	github.com/noi-techpark/opendatahub-go-sdk/clib v0.0.2
-	github.com/noi-techpark/opendatahub-go-sdk/ingest v1.0.9
-	github.com/noi-techpark/opendatahub-go-sdk/tel v1.0.0
+	github.com/noi-techpark/opendatahub-go-sdk/clib v0.0.6
+	github.com/noi-techpark/opendatahub-go-sdk/ingest v1.2.1
+	github.com/noi-techpark/opendatahub-go-sdk/tel v1.1.1
 	github.com/noi-techpark/opendatahub-go-sdk/testsuite v1.1.1
 	opendatahub.com/tr-dss-lift/dto v0.0.0-00010101000000-000000000000
 	opendatahub.com/tr-dss-lift/odhmodel v0.0.0-00010101000000-000000000000
