@@ -9,11 +9,10 @@ import (
 	"context"
 	"encoding/json"
 	"encoding/xml"
+	"errors"
 	"fmt"
-	"io"
 	"log/slog"
 	"net/http"
-	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -21,7 +20,6 @@ import (
 
 	"github.com/jlaffaye/ftp"
 	"github.com/noi-techpark/go-bdp-client/bdplib"
-	"github.com/noi-techpark/go-netex"
 	"github.com/noi-techpark/opendatahub-go-sdk/ingest/ms"
 	"github.com/noi-techpark/opendatahub-go-sdk/ingest/rdb"
 	"github.com/noi-techpark/opendatahub-go-sdk/ingest/tr"
@@ -31,7 +29,6 @@ import (
 var env struct {
 	tr.Env
 	bdplib.BdpEnv
-	NETEX_PATH      string `default:"netex.xml"`
 	FILESERVER_HOST string `default:"http://files-nginx-internal.core.svc.cluster.local"`
 }
 
@@ -76,25 +73,21 @@ func main() {
 
 	defer tel.FlushOnPanic()
 
-	n := netex.PublicationDelivery{}
-	cache := NewCache()
+	var store *Store
 	nTime := time.Time{}
 
 	var mu sync.Mutex
 
 	listener := tr.NewTr[string](ctx, env.Env)
 	err := listener.Start(ctx, func(ctx context.Context, r *rdb.Raw[string]) error {
-		// Every 24 hours there is a new Netex file. Make sure we're somewhat up to date
+		// Every 24 hours there is a new Netex file. Make sure we're somewhat up to date,
+		// and never keep working with one that doesn't cover the current time anymore
 		mu.Lock()
 		defer mu.Unlock()
-		if time.Since(nTime).Hours() > 24 {
-			ms.FailOnError(ctx, downloadLatestNetex(), "could not download most recent netex file")
-			n = netex.PublicationDelivery{}
-			netexF, err := os.ReadFile(env.NETEX_PATH)
-			ms.FailOnError(ctx, err, "could not read netex file %s", env.NETEX_PATH)
-			err = xml.Unmarshal(netexF, &n)
-			ms.FailOnError(ctx, err, "could not unmarshal netex")
-			cache = NewCache()
+		if time.Since(nTime).Hours() > 24 || !store.Covers(time.Now()) {
+			var err error
+			store, err = loadNetex(time.Now())
+			ms.FailOnError(ctx, err, "no valid NeTEx timetable available")
 			nTime = time.Now()
 			slog.Info("Successfully downloaded new NeTEx")
 		}
@@ -104,7 +97,7 @@ func main() {
 			return err
 		}
 
-		s, err := raw2Siri(cache, r.Timestamp, dto, n)
+		s, err := raw2Siri(r.Timestamp, dto, store)
 		if err != nil {
 			return err
 		}
@@ -131,7 +124,7 @@ func main() {
 	ms.FailOnError(ctx, err, "error while listening to queue")
 }
 
-func raw2Siri(c *Cache, refTime time.Time, r Dto, n netex.PublicationDelivery) (Siri, error) {
+func raw2Siri(refTime time.Time, r Dto, store *Store) (Siri, error) {
 	producer := "SAD"
 	respTs := time.Now().Format(time.RFC3339)
 	s := NewSiri()
@@ -172,50 +165,33 @@ func raw2Siri(c *Cache, refTime time.Time, r Dto, n netex.PublicationDelivery) (
 		vj := &va.MonitoredVehicleJourney
 
 		tripTime := parseTs(upd.Trip.Time)
-		nJourney := findJourney(n, c, train, tripTime.Format("2006-01-02"))
+		nJourney := store.FindJourney(train, tripTime.Format("2006-01-02"))
 		if nJourney == nil {
 			slog.Warn("could not find journey for train in static data. Ignoring record", "train", train)
 			continue
 		}
-		vj.LineRef = nJourney.LineRef.Ref
+		vj.LineRef = nJourney.LineRef
 
-		nJourneyPattern := findJourneyPattern(n, c, nJourney.ServiceJourneyPatternRef.Ref)
-		if nJourneyPattern == nil {
+		nJourneyPattern, ok := store.Pattern(nJourney.PatternRef)
+		if !ok {
 			return s, fmt.Errorf("could not find journey pattern for train %s in static data", train)
 		}
 		vj.DirectionRef = nJourneyPattern.DirectionType
 
 		vj.FramedVehicleJourneyRef.DataFrameRef = refTime.Format("2006-01-02")
-		vj.FramedVehicleJourneyRef.DatedVehicleJourneyRef = nJourney.Id
+		vj.FramedVehicleJourneyRef.DatedVehicleJourneyRef = nJourney.ID
 
-		nLine := findLine(n, c, nJourney.LineRef.Ref)
-		if nLine == nil {
-			return s, fmt.Errorf("could not find Line %s in static data", nJourney.LineRef.Ref)
+		if !store.HasLine(nJourney.LineRef) {
+			return s, fmt.Errorf("could not find Line %s in static data", nJourney.LineRef)
 		}
-		vj.PublishedLineName = nLine.Name
-		// Ideally we use the line, but as of writing, all trains are always just called REG, so we use the train number we have
-		// Leaving the code in case they fix it and we have an actual name to use
+		// All trains are always just called REG in the Line, so we use the train number we have
 		vj.PublishedLineName = train
 
-		// original spec was to take the description of the last stop, but at time of writing, only the first stop has a destinationDisplay.
-		// we iterate backwards through the stops and take the first one that has it set
-		pis := *nJourneyPattern.PointsInSequence
-		ddRef := ""
-		for i := len(pis) - 1; i >= 0; i-- {
-			dd := pis[i].DestinationDisplayRef.Ref
-			if dd != "" {
-				ddRef = dd
-				break
-			}
-		}
-		if ddRef != "" {
-			nDestDis := findDestinationDisplay(n, c, ddRef)
-			if nDestDis != nil {
-				vj.DirectionName = nDestDis.Name
-			}
+		if name, ok := store.DestinationDisplayName(nJourneyPattern.DestinationDisplayRef); ok {
+			vj.DirectionName = name
 		}
 
-		vj.OperatorRef = nJourney.OperatorRef.Ref
+		vj.OperatorRef = nJourney.OperatorRef
 
 		vj.ProductCategoryRef = "unknown"
 		vj.Monitored = true
@@ -239,9 +215,9 @@ func raw2Siri(c *Cache, refTime time.Time, r Dto, n netex.PublicationDelivery) (
 	return s, nil
 }
 
-func journeyScheduledStart(j *netex.ServiceJourney, date time.Time, loc *time.Location) (time.Time, error) {
+func journeyScheduledStart(j *Journey, date time.Time, loc *time.Location) (time.Time, error) {
 	if j.DepartureTime == "" {
-		return time.Time{}, fmt.Errorf("journey %s has no DepartureTime", j.Id)
+		return time.Time{}, fmt.Errorf("journey %s has no DepartureTime", j.ID)
 	}
 	return time.ParseInLocation("2006-01-02 15:04:05", date.Format("2006-01-02")+" "+j.DepartureTime, loc)
 }
@@ -257,177 +233,55 @@ func mapDelay(d int) string {
 	return fmt.Sprintf("PT%dS", delay)
 }
 
-type Cache struct {
-	journeys            map[string]*netex.ServiceJourney
-	journeyPatterns     map[string]*netex.ServiceJourneyPattern
-	lines               map[string]*netex.Line
-	destinationDisplays map[string]*netex.DestinationDisplay
-	dayTypes            map[string]any
-}
-
-func NewCache() *Cache {
-	return &Cache{
-		journeys:            make(map[string]*netex.ServiceJourney),
-		journeyPatterns:     make(map[string]*netex.ServiceJourneyPattern),
-		lines:               make(map[string]*netex.Line),
-		destinationDisplays: make(map[string]*netex.DestinationDisplay),
-		dayTypes:            make(map[string]any),
-	}
-}
-
-func buildDates(n netex.PublicationDelivery) map[string]any {
-	ret := map[string]any{}
-	for _, cf := range n.DataObjects {
-		for _, scf := range cf.Frames.ServiceCalendarFrame {
-			for _, sc := range scf.ServiceCalendar {
-				for _, dta := range *sc.DayTypeAssignments {
-					ret[dta.DayTypeRef.Ref+"|"+dta.Date] = struct{}{}
-				}
-			}
+// loadNetex downloads the newest NeTEx from the folder of the current year and,
+// if it does not cover now (the timetable year changed), from the folder of the next year.
+func loadNetex(now time.Time) (*Store, error) {
+	var errs []error
+	for _, year := range []int{now.Year(), now.Year() + 1} {
+		st, err := downloadLatestNetex(year, now)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("%d: %w", year, err))
+			slog.Warn("could not get NeTEx", "year", year, "error", err)
+			continue
 		}
-	}
-	return ret
-}
-
-func journeyMatchesTrain(j netex.ServiceJourney, train string) bool {
-	suffix := "TrainNumber:" + train
-	if j.TrainNumbers != nil {
-		for _, ref := range *j.TrainNumbers {
-			if strings.HasSuffix(ref.Ref, suffix) {
-				return true
-			}
+		if !st.Covers(now) {
+			errs = append(errs, fmt.Errorf("%d: NeTEx is valid %s - %s, which does not cover %s", year, st.validFrom, st.validTo, now.Format(time.RFC3339)))
+			slog.Warn("NeTEx does not cover current time, trying next year", "year", year, "from", st.validFrom, "to", st.validTo)
+			continue
 		}
+		return st, nil
 	}
-	return false
-}
-func journeyMatchesDay(j netex.ServiceJourney, c map[string]any, day string) bool {
-	if j.DayTypes != nil {
-		for _, dt := range *j.DayTypes {
-			if _, found := c[dt.Ref+"|"+day]; found {
-				return true
-			}
-		}
-	}
-	return false
+	return nil, fmt.Errorf("neither the current nor the next year's NeTEx covers %s: %w", now.Format(time.RFC3339), errors.Join(errs...))
 }
 
-// TODO: all these do not handle versioning, we just find the first one that's matching and hope for the best
-func findJourney(n netex.PublicationDelivery, cache *Cache, train string, day string) *netex.ServiceJourney {
-	if journey, ok := cache.journeys[train]; ok {
-		return journey
-	}
-
-	if len(cache.dayTypes) == 0 {
-		cache.dayTypes = buildDates(n)
-	}
-
-	for _, cf := range n.DataObjects {
-		for _, tf := range cf.Frames.TimetableFrame {
-			if tf.VehicleJourneys != nil {
-				for _, journey := range *tf.VehicleJourneys {
-					if journeyMatchesTrain(journey, train) && journeyMatchesDay(journey, cache.dayTypes, day) {
-						cache.journeys[train] = &journey
-						return &journey
-					}
-				}
-			}
-		}
-	}
-	return nil
-}
-
-func findJourneyPattern(n netex.PublicationDelivery, cache *Cache, id string) *netex.ServiceJourneyPattern {
-	if pattern, ok := cache.journeyPatterns[id]; ok {
-		return pattern
-	}
-
-	for _, cf := range n.DataObjects {
-		for _, sf := range cf.Frames.ServiceFrame {
-			if sf.JourneyPatterns != nil {
-				for _, pattern := range *sf.JourneyPatterns {
-					if pattern.Id == id {
-						cache.journeyPatterns[id] = &pattern
-						return &pattern
-					}
-				}
-			}
-		}
-	}
-	return nil
-}
-
-func findLine(n netex.PublicationDelivery, cache *Cache, id string) *netex.Line {
-	if line, ok := cache.lines[id]; ok {
-		return line
-	}
-
-	for _, cf := range n.DataObjects {
-		for _, sf := range cf.Frames.ServiceFrame {
-			if sf.Lines != nil {
-				for _, line := range *sf.Lines {
-					if line.Id == id {
-						cache.lines[id] = &line
-						return &line
-					}
-				}
-			}
-		}
-	}
-	return nil
-}
-
-func findDestinationDisplay(n netex.PublicationDelivery, cache *Cache, id string) *netex.DestinationDisplay {
-	if display, ok := cache.destinationDisplays[id]; ok {
-		return display
-	}
-
-	for _, cf := range n.DataObjects {
-		for _, sf := range cf.Frames.ServiceFrame {
-			if sf.DestinationDisplays != nil {
-				for _, display := range *sf.DestinationDisplays {
-					if display.Id == id {
-						cache.destinationDisplays[id] = &display
-						return &display
-					}
-				}
-			}
-		}
-	}
-	return nil
-}
-
-func downloadLatestNetex() error {
+func downloadLatestNetex(year int, now time.Time) (*Store, error) {
 	ftpHost := "ftp.sta.bz.it:21"
-	ftpDir := fmt.Sprintf("/netex/%d/plan/allTrains", time.Now().Year())
+	// "all" instead of "allTrains": the latter is no longer updated with the new timetable
+	ftpDir := fmt.Sprintf("/netex/%d/plan/all", year)
 
-	// Connect
 	conn, err := ftp.Dial(ftpHost, ftp.DialWithTimeout(10*time.Second))
 	if err != nil {
-		return fmt.Errorf("failed to connect: %w", err)
+		return nil, fmt.Errorf("failed to connect: %w", err)
 	}
 	defer conn.Quit()
 
-	// Anonymous login
 	if err := conn.Login("anonymous", "anonymous"); err != nil {
-		return fmt.Errorf("failed to login: %w", err)
+		return nil, fmt.Errorf("failed to login: %w", err)
 	}
 
-	// List files matching *.xml
 	entries, err := conn.List(ftpDir)
 	if err != nil {
-		return fmt.Errorf("failed to list directory: %w", err)
+		return nil, fmt.Errorf("failed to list directory: %w", err)
 	}
 
-	// Filter *.xml and sort by time descending
 	var xmlEntries []*ftp.Entry
 	for _, e := range entries {
 		if e.Type == ftp.EntryTypeFile && strings.HasSuffix(e.Name, ".xml") {
 			xmlEntries = append(xmlEntries, e)
 		}
 	}
-
 	if len(xmlEntries) == 0 {
-		return fmt.Errorf("no XML files found")
+		return nil, fmt.Errorf("no XML files found in %s", ftpDir)
 	}
 
 	sort.Slice(xmlEntries, func(i, j int) bool {
@@ -435,27 +289,15 @@ func downloadLatestNetex() error {
 	})
 
 	latest := xmlEntries[0].Name
-	fmt.Println("Downloading:", latest)
+	slog.Info("Downloading NeTEx", "file", ftpDir+"/"+latest)
 
-	// Download
 	r, err := conn.Retr(ftpDir + "/" + latest)
 	if err != nil {
-		return fmt.Errorf("failed to retrieve file: %w", err)
+		return nil, fmt.Errorf("failed to retrieve file: %w", err)
 	}
 	defer r.Close()
 
-	tmpFile, err := os.Create("netex.new.xml")
-	if err != nil {
-		return fmt.Errorf("failed to create temp file: %w", err)
-	}
-	defer tmpFile.Close()
-
-	if _, err := io.Copy(tmpFile, r); err != nil {
-		return fmt.Errorf("failed to write file: %w", err)
-	}
-	tmpFile.Close()
-
-	return os.Rename("netex.new.xml", "netex.xml")
+	return ParseNetex(r, now)
 }
 
 func putFile(host, path string, data []byte) error {
