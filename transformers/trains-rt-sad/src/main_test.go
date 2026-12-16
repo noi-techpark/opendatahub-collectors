@@ -11,62 +11,54 @@ import (
 	"testing"
 	"time"
 
-	"github.com/noi-techpark/go-netex"
 	"gotest.tools/v3/assert"
 )
 
+func loadTestStore(t *testing.T, path string, now time.Time) *Store {
+	f, err := os.Open(path)
+	assert.NilError(t, err)
+	defer f.Close()
+	st, err := ParseNetex(f, now)
+	assert.NilError(t, err)
+	return st
+}
+
 func Test_find(t *testing.T) {
-	data, err := os.ReadFile("testdata/netex.xml")
-	assert.NilError(t, err)
-	var delivery netex.PublicationDelivery
-	err = xml.Unmarshal(data, &delivery)
-	assert.NilError(t, err)
+	now, _ := time.Parse(time.RFC3339, "2025-12-14T12:00:00+01:00")
+	st := loadTestStore(t, "testdata/netex.xml", now)
 
-	c := NewCache()
-
-	// Test findJourney
-	journey := findJourney(delivery, c, "1853", "2025-12-14")
+	journey := st.FindJourney("1853", "2025-12-14")
 	assert.Assert(t, journey != nil)
-	assert.Assert(t, journey.Id == "it:apb:ServiceJourney:024002B-Pizzin-100-1-36540:38")
+	assert.Assert(t, journey.ID == "it:apb:ServiceJourney:024002B-Pizzin-100-1-36540:38")
 
-	// Test findJourneyPattern
-	pattern := findJourneyPattern(delivery, c, journey.ServiceJourneyPatternRef.Ref)
-	assert.Assert(t, pattern != nil)
-	assert.Assert(t, pattern.Name == "58")
+	pattern, ok := st.Pattern(journey.PatternRef)
+	assert.Assert(t, ok)
+	assert.Assert(t, pattern.DestinationDisplayRef != "")
 
-	// Test findLine
-	line := findLine(delivery, c, journey.LineRef.Ref)
-	assert.Assert(t, line != nil)
-	assert.Assert(t, line.Name == "B400")
+	assert.Assert(t, st.HasLine(journey.LineRef))
 
-	// Test findDestinationDisplay
-	display := findDestinationDisplay(delivery, c, "it:apb:DestinationDisplay:137")
-	assert.Assert(t, display != nil)
-	assert.Assert(t, display.Name == "Caldaro")
+	name, ok := st.DestinationDisplayName("it:apb:DestinationDisplay:137")
+	assert.Assert(t, ok)
+	assert.Assert(t, name == "Caldaro")
+
+	assert.Assert(t, st.FindJourney("1853", "2000-01-01") == nil)
 }
 
 func Test_validate(t *testing.T) {
-	t.Log("reading netex")
-	nb, err := os.ReadFile("testdata/netex.xml")
-	assert.NilError(t, err)
-	var n netex.PublicationDelivery
-	err = xml.Unmarshal(nb, &n)
-	assert.NilError(t, err)
-
-	c := NewCache()
+	refTime, _ := time.Parse(time.RFC3339, "2026-02-03T19:45:00.000+01:00")
+	st := loadTestStore(t, "testdata/netex.xml", refTime)
 
 	t.Log("reading example.json")
 	ex, err := os.ReadFile("testdata/example.json")
 	assert.NilError(t, err)
 	var dto Dto
-	json.Unmarshal(ex, &dto)
+	err = json.Unmarshal(ex, &dto)
 	assert.NilError(t, err)
-
-	refTime, _ := time.Parse(time.RFC3339, "2026-02-03T19:45:00.000+01:00")
 
 	t.Log("converting to SIRI")
-	s, err := raw2Siri(c, refTime, dto, n)
+	s, err := raw2Siri(refTime, dto, st)
 	assert.NilError(t, err)
+	assert.Assert(t, len(s.ServiceDelivery.VehicleMonitoringDelivery.VehicleActivity) > 0)
 
 	t.Log("writing SIRI json")
 	jsonBytes, err := json.MarshalIndent(s, "", "  ")
@@ -85,9 +77,23 @@ func Test_validate(t *testing.T) {
 }
 
 func Test_download(t *testing.T) {
-	if err := downloadLatestNetex(); err != nil {
-		t.Fatal("could not download latest netex", err)
+	st, err := loadNetex(time.Now())
+	if err != nil {
+		t.Fatal("could not load valid netex", err)
 	}
+	assert.Assert(t, st.Covers(time.Now()))
+}
+
+func Test_covers(t *testing.T) {
+	loc, _ := time.LoadLocation("Europe/Rome")
+	st := &Store{
+		validFrom: time.Date(2025, 12, 14, 0, 0, 0, 0, loc),
+		validTo:   time.Date(2026, 12, 12, 23, 59, 59, 0, loc),
+	}
+	assert.Assert(t, st.Covers(time.Date(2026, 12, 12, 12, 0, 0, 0, loc)))
+	assert.Assert(t, !st.Covers(time.Date(2026, 12, 13, 0, 30, 0, 0, loc)))
+	assert.Assert(t, !(*Store)(nil).Covers(time.Now()))
+	assert.Assert(t, !(&Store{}).Covers(time.Now()))
 }
 
 // Test_Convert performs an offline SIRI conversion.
@@ -101,11 +107,7 @@ func Test_Convert(t *testing.T) {
 	)
 	refTime := time.Date(2026, 5, 12, 11, 45, 0, 0, time.UTC)
 
-	netexBytes, err := os.ReadFile(netexPath)
-	assert.NilError(t, err)
-	var n netex.PublicationDelivery
-	err = xml.Unmarshal(netexBytes, &n)
-	assert.NilError(t, err)
+	st := loadTestStore(t, netexPath, refTime)
 
 	jsonBytes, err := os.ReadFile(jsonPath)
 	assert.NilError(t, err)
@@ -113,7 +115,7 @@ func Test_Convert(t *testing.T) {
 	err = json.Unmarshal(jsonBytes, &dto)
 	assert.NilError(t, err)
 
-	s, err := raw2Siri(NewCache(), refTime, dto, n)
+	s, err := raw2Siri(refTime, dto, st)
 	assert.NilError(t, err)
 
 	outJSON, err := json.MarshalIndent(s, "", "  ")
