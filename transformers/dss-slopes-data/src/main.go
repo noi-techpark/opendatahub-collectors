@@ -294,8 +294,7 @@ func mapSlopeToPoi(slope dto.DssSlope, base *odhmodel.ODHActivityPoi, skiAreaRid
 	// FIX C: C# uses Convert.ToBoolean(state) = (state != 0)
 	isOpen := slope.State != 0
 
-	// FIX B: difficulty values match C# ParseDSSSlopeTypeToODHDifficulty exactly
-	// blue=2, red=4, black=6, default=4
+	// blue=2, red=4, black=6; nil (not set) when DSS gives no known type
 	difficulty := parseDifficulty(slope.SlopeType, slope.Slopetype)
 
 	// DistanceDuration: seconds → hours, rounded to 2 decimals; 0 when missing (as C#).
@@ -378,7 +377,7 @@ func mapSlopeToPoi(slope dto.DssSlope, base *odhmodel.ODHActivityPoi, skiAreaRid
 		CustomId:             strconv.FormatInt(slope.Rid, 10),
 		IsOpen:               isOpen,
 		Number:               strings.TrimSpace(slope.Number), // the API trims it
-		// FIX B+E: set both Difficulty and Ratings.Difficulty — mirrors C# exactly
+		// set both Difficulty and Ratings.Difficulty, like the C# importer
 		Difficulty: difficulty,
 		Ratings:    &odhmodel.Ratings{Difficulty: difficulty},
 		// BikeTransport nil for slopes — old API has null
@@ -396,9 +395,12 @@ func mapSlopeToPoi(slope dto.DssSlope, base *odhmodel.ODHActivityPoi, skiAreaRid
 
 // ── Difficulty ────────────────────────────────────────────────────────────────
 
-// parseDifficulty mirrors C# ParseDSSSlopeTypeToODHDifficulty exactly.
+// parseDifficulty maps the DSS slope type to the ODH difficulty.
 // slopeType (color string) takes precedence over slopetype (text).
-// Values: blue/easy=2, red/medium=4, black/hard=6, default=4.
+// Values: blue/easy=2, red/medium=4, black/hard=6.
+// Unknown types (e.g. "orange" ski paths, fun slopes, or no type at all) return
+// nil, so no difficulty is set. The C# ParseDSSSlopeTypeToODHDifficulty defaulted
+// to 4, which showed those slopes as red.
 func parseDifficulty(slopeType string, slopetype string) *string {
 	var d string
 
@@ -418,7 +420,7 @@ func parseDifficulty(slopeType string, slopetype string) *string {
 		case "hard":
 			d = "6"
 		default:
-			d = "4" // C# default for unknown types
+			return nil
 		}
 	}
 
