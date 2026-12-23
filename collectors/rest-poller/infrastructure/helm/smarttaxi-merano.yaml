@@ -8,6 +8,7 @@ env:
   PROVIDER: smarttaxi/merano
 
   CRON: "0 */1 * * * *"
+  HTTP_HEADER_USER_AGENT: "User-Agent: open-data-hub/rest-poller"
   HTTP_URL: https://appclient.smarttaxi.it/terzeparti/elencotassisti/ThrPartMrn2024/91/
 
   SERVICE_NAME: dc-rest-poller-smarttaxi-merano
