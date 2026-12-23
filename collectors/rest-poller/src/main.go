@@ -6,6 +6,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -75,11 +76,11 @@ func main() {
 			slog.Error("error during http request:", "err", err)
 			return nil, err
 		}
+		defer resp.Body.Close()
 		if resp.StatusCode != http.StatusOK {
 			slog.Error("http request returned non-OK status", "statusCode", resp.StatusCode)
-			return nil, err
+			return nil, fmt.Errorf("http request returned non-OK status %d", resp.StatusCode)
 		}
-		defer resp.Body.Close()
 		body, err := io.ReadAll(resp.Body)
 		if err != nil {
 			slog.Error("error reading response body:", "err", err)
