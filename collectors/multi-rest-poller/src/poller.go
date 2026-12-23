@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -158,8 +159,25 @@ func GetEncoder(c RootConfig) func(d any) (string, error) {
 	}
 }
 
+// errJSONPathPanic is returned by jsonPathLookup when the jsonpath library panics.
+// It does so with a nil pointer dereference when an indexed or wildcard selector
+// meets a JSON null, e.g. "$.FreePlaces[*]" on {"FreePlaces": null}.
+var errJSONPathPanic = errors.New("jsonpath lookup panicked")
+
+// jsonPathLookup calls jsonpath.JsonPathLookup and turns a panic into errJSONPathPanic,
+// so a null value in a response cannot crash the poller.
+func jsonPathLookup(data interface{}, selector string) (val interface{}, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			val, err = nil, fmt.Errorf("%w on selector %s: %v", errJSONPathPanic, selector, r)
+		}
+	}()
+	return jsonpath.JsonPathLookup(data, selector)
+}
+
 // extractData attempts to extract a value using a JSONPath selector.
-// If an "index out of range" error occurs, it returns nil
+// If an "index out of range" error occurs, or the selector indexes into a null
+// value, it returns nil
 func extractData(result []byte, selector_type, selector string) (interface{}, error) {
 	switch selector_type {
 	case "json":
@@ -171,9 +189,9 @@ func extractData(result []byte, selector_type, selector string) (interface{}, er
 		}
 		// If a DataSelector is provided, extract the specified portion.
 		if selector != "" {
-			val, err := jsonpath.JsonPathLookup(jsonData, selector)
+			val, err := jsonPathLookup(jsonData, selector)
 			if err != nil {
-				if strings.Contains(err.Error(), "index") {
+				if strings.Contains(err.Error(), "index") || errors.Is(err, errJSONPathPanic) {
 					// Handle gracefully: log or assign a default value.
 					// For this example, we default to an empty string.
 					return nil, nil
@@ -249,7 +267,7 @@ func handleNestedCalls(parent_call CallConfig, data *map[string]any) error {
 		// Extract parameters using the nested call's ParamSelectors.
 		params := []interface{}{}
 		for _, selector := range nestedCall.ParamSelectors {
-			val, err := jsonpath.JsonPathLookup(*data, selector)
+			val, err := jsonPathLookup(*data, selector)
 			if err != nil {
 				return fmt.Errorf("error in param selector %s: %s", selector, err.Error())
 			}
